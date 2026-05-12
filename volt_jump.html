@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>⚡ Volt Jump</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #0a0a1a; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; font-family: monospace; overflow: hidden; }
+canvas { display: block; image-rendering: pixelated; border: 1px solid #1a1a3a; }
+#ui { color: #fff; font-size: 12px; margin-top: 8px; opacity: 0.5; text-align: center; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">TAP / CLICK to switch wires</div>
+<script>
+const C = document.getElementById('c');
+const ctx = C.getContext('2d');
+const W = 360, H = 500;
+C.width = W; C.height = H;
+
+function resize() {
+  const s = Math.min(window.innerWidth / W, window.innerHeight / H, 1.4);
+  C.style.width = (W * s) + 'px';
+  C.style.height = (H * s) + 'px';
+}
+resize();
+window.addEventListener('resize', resize);
+
+let state = 'start';
+let score = 0, hiScore = 0, frame = 0;
+let speed = 2.2;
+let particles = [];
+let obstacles = [];
+let sparks = [];
+let obsCooldown = 0;
+let sparkCooldown = 0;
+let deathTimer = 0;
+let shakeTimer = 0;
+
+const WIRE_Y = [H * 0.38, H * 0.62];
+const WIRE_X1 = 30, WIRE_X2 = W - 30;
+
+let player = { wire: 0, x: 80, y: WIRE_Y[0], vy: 0, switching: false, switchProgress: 0, dead: false };
+
+function resetGame() {
+  score = 0; frame = 0; speed = 2.2;
+  particles = []; obstacles = []; sparks = [];
+  obsCooldown = 60; sparkCooldown = 40;
+  deathTimer = 0; shakeTimer = 0;
+  player = { wire: 0, x: 80, y: WIRE_Y[0], vy: 0, switching: false, switchProgress: 0, dead: false };
+  state = 'play';
+}
+
+function handleTap() {
+  if (state === 'start') { resetGame(); return; }
+  if (state === 'dead') { resetGame(); return; }
+  if (state === 'play' && !player.dead && !player.switching) {
+    player.switching = true;
+    player.switchProgress = 0;
+    player.wire = player.wire === 0 ? 1 : 0;
+    spawnSwitchParticles();
+  }
+}
+C.addEventListener('click', handleTap);
+C.addEventListener('touchstart', e => { e.preventDefault(); handleTap(); }, { passive: false });
+document.addEventListener('keydown', e => { if (e.code === 'Space' || e.code === 'ArrowUp') handleTap(); });
+
+function spawnSwitchParticles() {
+  for (let i = 0; i < 6; i++) {
+    particles.push({ x: player.x, y: player.y, vx: (Math.random()-0.5)*3, vy: (Math.random()-0.5)*3, life: 1, color: '#ffe066', size: 2+Math.random()*2 });
+  }
+}
+function spawnDeathParticles() {
+  for (let i = 0; i < 20; i++) {
+    const angle = (i/20)*Math.PI*2, spd = 2+Math.random()*4;
+    particles.push({ x: player.x, y: player.y, vx: Math.cos(angle)*spd, vy: Math.sin(angle)*spd, life: 1, color: i%2===0?'#ff4444':'#ffe066', size: 3+Math.random()*3 });
+  }
+}
+function spawnCollectParticles(x, y) {
+  for (let i = 0; i < 5; i++) {
+    particles.push({ x, y, vx: (Math.random()-0.5)*4, vy: -1-Math.random()*2, life: 1, color: '#66eeff', size: 2 });
+  }
+}
+
+function spawnObstacle() {
+  const type = Math.random(), wire = Math.floor(Math.random()*2);
+  if (type < 0.45) {
+    obstacles.push({ type: 'bird', wire, x: W+20 });
+  } else if (type < 0.8) {
+    obstacles.push({ type: 'gap', wire, x: W+20, len: 60+Math.random()*40 });
+  } else {
+    obstacles.push({ type: 'lightning', wire, x: W*0.5+Math.random()*W*0.3, warning: true, warnTimer: 60, struck: false, strikeTimer: 0 });
+  }
+}
+
+function spawnSpark() {
+  const wire = Math.floor(Math.random()*2);
+  sparks.push({ wire, x: W+10, y: WIRE_Y[wire], collected: false });
+}
+
+function lerp(a,b,t){ return a+(b-a)*t; }
+function easeInOut(t){ return t<0.5?2*t*t:-1+(4-2*t)*t; }
+
+function update() {
+  if (state !== 'play') return;
+  frame++;
+  score += 0.05;
+  if (frame % 300 === 0) speed = Math.min(speed+0.18, 5.5);
+
+  if (player.switching) {
+    player.switchProgress += 0.12;
+    const t = easeInOut(Math.min(player.switchProgress, 1));
+    const fromWire = player.wire === 0 ? 1 : 0;
+    player.y = lerp(WIRE_Y[fromWire], WIRE_Y[player.wire], t);
+    if (player.switchProgress >= 1) { player.y = WIRE_Y[player.wire]; player.switching = false; }
+  }
+
+  obsCooldown--;
+  if (obsCooldown <= 0) { spawnObstacle(); obsCooldown = Math.max(50, 120-score*0.4); }
+  sparkCooldown--;
+  if (sparkCooldown <= 0) { spawnSpark(); sparkCooldown = 30+Math.random()*20; }
+
+  for (let i = obstacles.length-1; i >= 0; i--) {
+    const o = obstacles[i];
+    if (o.type === 'lightning') {
+      if (o.warning) { o.warnTimer--; if (o.warnTimer<=0){o.warning=false;o.struck=true;o.strikeTimer=30;} }
+      else if (o.struck) {
+        o.strikeTimer--;
+        if (o.strikeTimer<=0) obstacles.splice(i,1);
+        if (player.wire===o.wire && Math.abs(player.x-o.x)<30 && !player.dead) killPlayer();
+      }
+    } else {
+      o.x -= speed;
+      if (!player.dead) {
+        if (o.type==='bird' && o.wire===player.wire && Math.abs(player.x-o.x)<14) killPlayer();
+        if (o.type==='gap' && o.wire===player.wire && player.x>o.x && player.x<o.x+o.len) killPlayer();
+      }
+      if (o.x < -80) obstacles.splice(i,1);
+    }
+  }
+
+  for (let i = sparks.length-1; i >= 0; i--) {
+    const s = sparks[i];
+    s.x -= speed;
+    if (!player.dead && s.wire===player.wire && Math.abs(player.x-s.x)<16) {
+      score += 5; spawnCollectParticles(s.x, s.y); sparks.splice(i,1); continue;
+    }
+    if (s.x < -10) sparks.splice(i,1);
+  }
+
+  for (let i = particles.length-1; i >= 0; i--) {
+    const p = particles[i];
+    p.x+=p.vx; p.y+=p.vy; p.life-=0.04;
+    if (p.life<=0) particles.splice(i,1);
+  }
+
+  if (shakeTimer>0) shakeTimer--;
+  if (player.dead) { deathTimer++; if (deathTimer>90){ if(score>hiScore)hiScore=score; state='dead'; } }
+}
+
+function killPlayer() {
+  if (player.dead) return;
+  player.dead = true; shakeTimer = 20; spawnDeathParticles();
+}
+
+function drawPixelChar(x, y, dead) {
+  if (dead && Math.floor(deathTimer/5)%2===0) return;
+  const s = 5;
+  ctx.shadowBlur = 8; ctx.shadowColor = dead?'#ff4444':'#ffe066';
+  ctx.fillStyle = dead?'#ff4444':'#ffe066';
+  ctx.fillRect(x-s, y-s, s*2, s*2);
+  ctx.fillStyle = '#0a0a1a';
+  ctx.fillRect(x-3, y-3, 2, 2); ctx.fillRect(x+1, y-3, 2, 2);
+  ctx.fillStyle = dead?'#ff8888':'#ffcc00';
+  ctx.fillRect(x-4, y+s, 3, 3); ctx.fillRect(x+1, y+s, 3, 3);
+  ctx.shadowBlur = 0;
+}
+
+function drawBird(x, y) {
+  ctx.fillStyle = '#cc44ff'; ctx.shadowBlur=6; ctx.shadowColor='#cc44ff';
+  ctx.fillRect(x-7, y-5, 14, 9); ctx.fillRect(x+4, y-8, 7, 7);
+  ctx.fillStyle='#ffaa00'; ctx.fillRect(x+11, y-6, 4, 3);
+  ctx.fillStyle='#fff'; ctx.fillRect(x+6, y-7, 2, 2);
+  ctx.shadowBlur=0;
+}
+
+function drawLightning(x, wireY, warning, warnTimer, strikeTimer) {
+  if (warning) {
+    const flash = Math.floor(warnTimer/6)%2;
+    ctx.fillStyle = flash?'#ffff44':'#ff8800'; ctx.globalAlpha=0.7;
+    ctx.fillRect(x-3, wireY-30, 6, 30); ctx.globalAlpha=1;
+    ctx.fillStyle='#ffff44'; ctx.font='bold 14px monospace'; ctx.textAlign='center';
+    ctx.fillText('!', x, wireY-34);
+  } else {
+    ctx.strokeStyle='#ffffff'; ctx.lineWidth=3; ctx.shadowBlur=15; ctx.shadowColor='#ffff44';
+    ctx.beginPath(); ctx.moveTo(x,wireY-60); ctx.lineTo(x-6,wireY-30); ctx.lineTo(x+4,wireY-20); ctx.lineTo(x-3,wireY); ctx.stroke();
+    ctx.shadowBlur=0; ctx.globalAlpha=strikeTimer/30*0.3; ctx.fillStyle='#ffff88';
+    ctx.fillRect(x-20, wireY-60, 40, 65); ctx.globalAlpha=1;
+  }
+}
+
+function draw() {
+  let sx=0, sy=0;
+  if (shakeTimer>0){ sx=(Math.random()-0.5)*6; sy=(Math.random()-0.5)*6; }
+  ctx.save(); ctx.translate(sx, sy);
+  ctx.fillStyle='#0a0a1a'; ctx.fillRect(-10,-10,W+20,H+20);
+
+  ctx.fillStyle='rgba(255,255,255,0.4)';
+  for (let i=0;i<40;i++) {
+    const sx2=(i*137+frame*0.3)%W, sy2=(i*97)%H;
+    ctx.globalAlpha=( Math.sin(frame*0.05+i)*0.5+0.5)*0.5;
+    ctx.fillRect(sx2,sy2,1,1);
+  }
+  ctx.globalAlpha=1;
+
+  ctx.fillStyle='#111128';
+  const buildings=[[0,60],[60,100],[120,70],[180,110],[240,80],[280,130],[310,60],[340,90]];
+  for (const [bx,bh] of buildings) {
+    ctx.fillRect(bx,H-bh,40,bh);
+    ctx.fillStyle='rgba(255,240,100,0.3)';
+    for (let wy=H-bh+8;wy<H-8;wy+=14) for (let wx=bx+6;wx<bx+36;wx+=10) if(Math.sin(wx*7+wy*3)>0.2) ctx.fillRect(wx,wy,5,6);
+    ctx.fillStyle='#111128';
+  }
+
+  for (let w=0;w<2;w++) {
+    const wy=WIRE_Y[w];
+    const gapObstacles=obstacles.filter(o=>o.type==='gap'&&o.wire===w);
+    ctx.strokeStyle=w===0?'#4488ff':'#44ffaa'; ctx.lineWidth=2;
+    ctx.shadowBlur=6; ctx.shadowColor=w===0?'#2244ff':'#22ff88';
+    ctx.beginPath();
+    let prevX=WIRE_X1;
+    const sorted=[...gapObstacles].sort((a,b)=>a.x-b.x);
+    for (const g of sorted){ ctx.moveTo(prevX,wy); ctx.lineTo(Math.max(prevX,g.x),wy); prevX=g.x+g.len; }
+    ctx.moveTo(prevX,wy); ctx.lineTo(WIRE_X2,wy); ctx.stroke(); ctx.shadowBlur=0;
+    ctx.fillStyle='#334466';
+    ctx.fillRect(WIRE_X1-3,wy-20,6,20); ctx.fillRect(WIRE_X2-3,wy-20,6,20);
+    ctx.fillStyle='#556688';
+    ctx.fillRect(WIRE_X1-5,wy-5,10,8); ctx.fillRect(WIRE_X2-5,wy-5,10,8);
+  }
+
+  for (const o of obstacles) {
+    if (o.type==='bird') drawBird(o.x, WIRE_Y[o.wire]-5);
+    if (o.type==='lightning') drawLightning(o.x, WIRE_Y[o.wire], o.warning, o.warnTimer, o.strikeTimer);
+  }
+
+  for (const s of sparks) {
+    const pulse=Math.sin(frame*0.2+s.x)*2;
+    ctx.fillStyle='#66eeff'; ctx.shadowBlur=8+pulse; ctx.shadowColor='#66eeff';
+    ctx.beginPath(); ctx.arc(s.x,s.y,4+pulse*0.3,0,Math.PI*2); ctx.fill(); ctx.shadowBlur=0;
+  }
+
+  if (!player.dead||deathTimer<60) drawPixelChar(player.x, player.y, player.dead);
+
+  for (const p of particles) {
+    ctx.globalAlpha=p.life; ctx.fillStyle=p.color; ctx.shadowBlur=4; ctx.shadowColor=p.color;
+    ctx.fillRect(p.x-p.size/2,p.y-p.size/2,p.size,p.size); ctx.shadowBlur=0;
+  }
+  ctx.globalAlpha=1;
+
+  if (state==='play') {
+    ctx.fillStyle='#ffffff'; ctx.font='bold 18px monospace'; ctx.textAlign='center';
+    ctx.shadowBlur=4; ctx.shadowColor='#ffe066';
+    ctx.fillText(Math.floor(score), W/2, 32); ctx.shadowBlur=0;
+    ctx.font='11px monospace'; ctx.fillStyle='rgba(255,255,255,0.4)';
+    ctx.fillText('BEST '+Math.floor(hiScore), W/2, 50);
+    const sp=((speed-2.2)/(5.5-2.2));
+    ctx.fillStyle='rgba(255,255,255,0.1)'; ctx.fillRect(W-50,H-20,40,6);
+    ctx.fillStyle=sp>0.7?'#ff4444':sp>0.4?'#ffaa00':'#44ff88';
+    ctx.fillRect(W-50,H-20,sp*40,6);
+    ctx.font='9px monospace'; ctx.fillStyle='rgba(255,255,255,0.3)';
+    ctx.fillText('SPEED',W-30,H-24);
+  }
+
+  ctx.restore();
+
+  if (state==='start') {
+    ctx.fillStyle='rgba(10,10,26,0.85)'; ctx.fillRect(0,0,W,H);
+    ctx.textAlign='center';
+    ctx.shadowBlur=20; ctx.shadowColor='#ffe066'; ctx.fillStyle='#ffe066';
+    ctx.font='bold 42px monospace'; ctx.fillText('⚡ VOLT',W/2,H/2-60); ctx.fillText('JUMP',W/2,H/2-12);
+    ctx.shadowBlur=0; ctx.font='13px monospace'; ctx.fillStyle='rgba(255,255,255,0.6)';
+    ctx.fillText('run along electric wires',W/2,H/2+20);
+    ctx.fillText('tap to switch — never fall',W/2,H/2+40);
+    if (Math.floor(frame/30)%2===0){ ctx.fillStyle='#ffe066'; ctx.font='bold 14px monospace'; ctx.fillText('[ TAP TO START ]',W/2,H/2+80); }
+  }
+
+  if (state==='dead') {
+    ctx.fillStyle='rgba(10,10,26,0.88)'; ctx.fillRect(0,0,W,H);
+    ctx.textAlign='center';
+    ctx.shadowBlur=12; ctx.shadowColor='#ff4444'; ctx.fillStyle='#ff4444';
+    ctx.font='bold 28px monospace'; ctx.fillText('YOU DIED',W/2,H/2-50); ctx.shadowBlur=0;
+    ctx.font='bold 20px monospace'; ctx.fillStyle='#ffffff';
+    ctx.fillText('SCORE  '+Math.floor(score),W/2,H/2);
+    ctx.font='14px monospace'; ctx.fillStyle=score>=hiScore?'#ffe066':'rgba(255,255,255,0.5)';
+    ctx.fillText(score>=hiScore?'★ NEW BEST!':'BEST  '+Math.floor(hiScore),W/2,H/2+28);
+    if (Math.floor(frame/30)%2===0){ ctx.fillStyle='#ffe066'; ctx.font='bold 14px monospace'; ctx.fillText('[ TAP TO RETRY ]',W/2,H/2+70); }
+  }
+}
+
+function loop() { update(); draw(); frame++; requestAnimationFrame(loop); }
+loop();
+</script>
+</body>
+</html>
